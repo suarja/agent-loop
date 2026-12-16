@@ -1,0 +1,15 @@
+{
+  "name": "atelier-agent-loop-public",
+  "owner": {
+    "name": "Atelier IA contributors"
+  },
+  "metadata": {
+    "description": "Human feedback, agent evals and durable corrections / Boucle de retours et corrections."
+  },
+  "plugins": [
+    {
+      "name": "agent-loop",
+      "source": "./plugins/agent-loop"
+    }
+  ]
+}

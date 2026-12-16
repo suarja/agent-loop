@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""Journaux locaux des essais et corrections. Options : --a-regarder (cible), --attendu (référence), --consigne-version (version). Différences : ++texte++ ajouté, ~~texte~~ retiré. Utiliser --help pour les commandes."""
+import argparse
+import collections
+import datetime
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+COUPURE = re.compile('\\[\\s*(?:…|\\.{2,})\\s*\\]|…')
+CORRIGE = ('sortie', 'facon')
+COMME = ('controle', 'regle', 'skill', 'juge', 'fait')
+PAR = ("l'auteur", 'agent')
+PORTEE = ('cet-agent', 'le-kit')
+PLACE_DU_KIT = re.compile('plugin|skill|hook|claude-plugins|CLAUDE\\.md|agent-loop|pipeline-creator|harnais', re.I)
+
+def hors_kit(correction, ou):
+    """Le refus quand une correction du kit est rangée ailleurs que dans le kit ; None sinon."""
+    if correction.get('portee') == 'le-kit' and (not PLACE_DU_KIT.search(ou or '')):
+        return f"Refusé : {correction.get('id', 'cette correction')} est du kit (--portee le-kit) : un autre agent fait avec le même kit referait l'erreur. Range-la dans le kit (un plugin, un skill, un hook, CLAUDE.md), pas seulement dans ce projet : « " + (ou or '') + ' ».'
+    return None
+
+def projet(chemin=None):
+    if chemin:
+        return os.path.abspath(chemin)
+    try:
+        r = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except Exception:
+        pass
+    return os.getcwd()
+
+def journal(racine):
+    return os.path.join(racine, 'journal', 'boucle.jsonl')
+
+def lignes(racine):
+    f = journal(racine)
+    if not os.path.exists(f):
+        return []
+    out = []
+    for l in open(f, encoding='utf-8'):
+        l = l.strip()
+        if l:
+            try:
+                out.append(json.loads(l))
+            except ValueError:
+                pass
+    return out
+
+def ecrire(racine, ligne):
+    f = journal(racine)
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    with open(f, 'a', encoding='utf-8') as h:
+        h.write(json.dumps(ligne, ensure_ascii=False) + '\n')
+
+def maintenant():
+    return datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
+
+def corrections(ls):
+    ranges = {l.get('correction') for l in ls if l.get('type') == 'rangement'}
+    cs = [l for l in ls if l.get('type') == 'correction']
+    return (cs, ranges)
+
+def a_ranger(racine):
+    cs, ranges = corrections(lignes(racine))
+    return [c for c in cs if c['id'] not in ranges]
+
+def cmd_note(a):
+    if COUPURE.search(a.mots):
+        print('Refusé : ses mots sont coupés (« […] » ou « … »). Écris-les en entier.')
+        return 2
+    if not a.mots.strip():
+        print('Refusé : une correction se cite ; --mots est vide.')
+        return 2
+    racine = projet(a.projet)
+    cs, _ = corrections(lignes(racine))
+    ident = f'C{len(cs) + 1}'
+    if bool(a.ou) != bool(a.comme):
+        print('Refusé : --ou et --comme vont ensemble.')
+        return 2
+    ligne = {'type': 'correction', 'id': ident, 'le': maintenant(), 'par': a.par, 'mots': a.mots, 'corrige': a.corrige, 'portee': a.portee, 'famille': a.famille, 'agent': a.agent or ''}
+    refus = a.ou and hors_kit(ligne, a.ou)
+    if refus:
+        print(refus + " Rien n'est écrit : note-la sans --ou, ou avec une place dans le kit.")
+        return 2
+    ecrire(racine, ligne)
+    print(f"{ident} notée ({('la sortie' if a.corrige == 'sortie' else 'la façon de faire')}, {('pour tout le kit' if a.portee == 'le-kit' else 'pour cet agent')}, famille « {a.famille} »).")
+    if a.ou:
+        ecrire(racine, {'type': 'rangement', 'correction': ident, 'le': maintenant(), 'ou': a.ou, 'comme': a.comme})
+        print(f'{ident} rangée comme {a.comme} : {a.ou}')
+    else:
+        print(f'À ranger : boucle range {ident} --ou "<fichier ou ticket>" --comme controle|regle|skill|juge|fait')
+    return 0
+
+def cmd_range(a):
+    racine = projet(a.projet)
+    restent = a_ranger(racine)
+    if not restent:
+        print('Rien à ranger.')
+        return 1
+    cible = restent[-1] if not a.id else next((c for c in restent if c['id'] == a.id), None)
+    if cible is None:
+        print(f"Refusé : {a.id} n'existe pas ou est déjà rangée.")
+        return 2
+    if not a.ou.strip():
+        print('Refusé : dis où elle est entrée (--ou).')
+        return 2
+    refus = hors_kit(cible, a.ou)
+    if refus:
+        print(refus)
+        return 2
+    ecrire(racine, {'type': 'rangement', 'correction': cible['id'], 'le': maintenant(), 'ou': a.ou, 'comme': a.comme})
+    print(f"{cible['id']} rangée comme {a.comme} : {a.ou}")
+    return 0
+
+def cmd_a_ranger(a):
+    racine = projet(a.projet)
+    restent = a_ranger(racine)
+    if not restent:
+        print('Rien à ranger.')
+        return 0
+    print(f'{len(restent)} correction(s) à ranger :')
+    for c in restent:
+        qui = 'un agent' if c.get('par') == 'agent' else "l'auteur"
+        kit = ', le kit' if c.get('portee') == 'le-kit' else ''
+        print(f"- {c['id']} ({c['le'][:10]}, {qui}, {c['corrige']}{kit}, {c['famille']}) « {c['mots']} »")
+        print(f"""  boucle range {c['id']} --ou "<fichier ou ticket>" --comme controle|regle|skill|juge|fait""")
+    return 1
+
+def cmd_compte(a):
+    racine = projet(a.projet)
+    cs, ranges = corrections(lignes(racine))
+    if a.depuis:
+        cs = [c for c in cs if c['le'][:10] >= a.depuis]
+    if not cs:
+        print('Aucune correction.')
+        return 0
+    par = collections.OrderedDict()
+    for c in cs:
+        d = par.setdefault((c['corrige'], c['famille']), [0, 0])
+        d[0] += 1
+        d[1] += c['id'] in ranges
+    ecrire(racine, {'type': 'compte', 'le': maintenant()})
+    print("ce qu'elle corrige | famille | corrections | rangées")
+    for (corrige, famille), (n, r) in sorted(par.items(), key=lambda x: -x[1][0]):
+        print(f'{corrige} | {famille} | {n} | {r}')
+    return 0
+
+def compte_du(racine):
+    """Le compte de la semaine est dû quand des corrections existent et qu'aucun compte n'a été montré depuis 7 jours."""
+    ls = lignes(racine)
+    if not any((l.get('type') == 'correction' for l in ls)):
+        return False
+    comptes = [l['le'] for l in ls if l.get('type') == 'compte']
+    if not comptes:
+        return True
+    dernier = datetime.datetime.strptime(max(comptes), '%Y-%m-%d %H:%M')
+    return datetime.datetime.now() - dernier >= datetime.timedelta(days=7)
+
+def texte(v):
+    """Un argument « @chemin » se lit dans le fichier ; sinon c'est le texte même."""
+    return open(v[1:], encoding='utf-8').read().strip() if v.startswith('@') else v
+FICHIER_MEDIA = re.compile('\\S+\\.(mp4|mov|webm|png|jpe?g|webp|gif|mp3|m4a|wav)\\b', re.I)
+
+def medias_du_projet(racine, liste):
+    """Les chemins des médias, relatifs au projet ; (None, raison) quand l'un manque ou sort du projet."""
+    out = []
+    for m in liste or []:
+        r = os.path.realpath(m)
+        if not os.path.isfile(r):
+            return (None, f'média introuvable : {m}')
+        if not r.startswith(os.path.realpath(racine) + os.sep):
+            return (None, f'média hors du projet : {m}')
+        out.append(os.path.relpath(r, os.path.realpath(racine)))
+    return (out, '')
+PRIX = {'claude-opus-5-5': (4.0, 20.0, 0.2), 'claude-sonnet-5-5': (2.0, 10.0, 0.1), 'claude-haiku-5-5': (0.1, 0.5, 0.01), 'claude-fable-5-2': (8.0, 40.0, 0.2), 'claude-opus-5': (5.0, 25.0, 0.5), 'claude-sonnet-5': (2.0, 10.0, 0.2)}
+
+def run_de(chemin):
+    """Les métadonnées d'un run de sous-agent Claude Code, lues dans son journal et son .meta.json voisin."""
+    meta_f = chemin[:-len('.jsonl')] + '.meta.json'
+    meta = json.load(open(meta_f, encoding='utf-8')) if os.path.exists(meta_f) else {}
+    par_id, heures, outils, modele = ({}, [], 0, '')
+    for l in open(chemin, encoding='utf-8'):
+        try:
+            d = json.loads(l)
+        except json.JSONDecodeError:
+            continue
+        if d.get('timestamp'):
+            heures.append(d['timestamp'])
+        m = d.get('message') or {}
+        if d.get('type') == 'assistant' and isinstance(m, dict):
+            modele = m.get('model') or modele
+            if m.get('usage'):
+                par_id[m.get('id') or len(par_id)] = (m.get('model'), m['usage'])
+            outils += sum((1 for b in m.get('content') or [] if isinstance(b, dict) and b.get('type') == 'tool_use'))
+    j = {'entree': 0, 'sortie': 0, 'cache_lu': 0, 'cache_ecrit_5m': 0, 'cache_ecrit_1h': 0}
+    cout = 0.0
+    for mod, u in par_id.values():
+        cc = u.get('cache_creation') or {}
+        e5 = cc.get('ephemeral_5m_input_tokens', u.get('cache_creation_input_tokens', 0) if not cc else 0) or 0
+        e1 = cc.get('ephemeral_1h_input_tokens', 0) or 0
+        part = {'entree': u.get('input_tokens', 0) or 0, 'sortie': u.get('output_tokens', 0) or 0, 'cache_lu': u.get('cache_read_input_tokens', 0) or 0, 'cache_ecrit_5m': e5, 'cache_ecrit_1h': e1}
+        for k in j:
+            j[k] += part[k]
+        pe, ps, pl = PRIX.get(mod, (0, 0, 0))
+        cout += (part['entree'] * pe + part['sortie'] * ps + part['cache_lu'] * pl + e5 * pe * 1.25 + e1 * pe * 2) / 1000000.0
+
+    def t(s):
+        return datetime.datetime.fromisoformat(s.replace('Z', '+00:00'))
+    duree = round((t(max(heures)) - t(min(heures))).total_seconds(), 1) if len(heures) > 1 else None
+    return {'quoi': meta.get('description') or os.path.basename(chemin), 'service': 'claude-code', 'modele': modele, 'effort': meta.get('effort') or '', 'appels': len(par_id), 'outils': outils, 'jetons': j, 'jetons_total': sum(j.values()), 'duree_s': duree, 'debut': min(heures) if heures else '', 'cout_usd': round(cout, 4) if modele in PRIX else None}
+
+def dernier_journal(racine=None):
+    """Le journal du sous-agent Claude Code le plus récent (~/.claude/projects/*/*/subagents/agent-*.jsonl)."""
+    racine = os.path.expanduser(racine or os.environ.get('BOUCLE_JOURNAUX', '~/.claude/projects'))
+    tous = glob.glob(os.path.join(racine, '*', '*', 'subagents', 'agent-*.jsonl'))
+    return max(tous, key=os.path.getmtime) if tous else None
+
+def lire_run(v):
+    """--run : « dernier », un journal .jsonl de sous-agent, un fichier @run.json, ou un objet JSON écrit tel quel."""
+    if v == 'dernier':
+        j = dernier_journal()
+        if not j:
+            raise ValueError('aucun journal de sous-agent trouvé')
+        return run_de(j)
+    if v.endswith('.jsonl') and os.path.exists(v):
+        return run_de(v)
+    d = json.loads(open(v[1:], encoding='utf-8').read() if v.startswith('@') else v)
+    if not isinstance(d, dict):
+        raise ValueError('un run est un objet JSON')
+    return d
+
+def cmd_run(a):
+    print(json.dumps(run_de(a.journal), ensure_ascii=False, indent=1))
+    return 0
+
+def cmd_cas(a):
+    racine = projet(a.projet)
+    if a.media and a.media_entree:
+        print("Refusé : --media et --media-entree ensemble ; la page montre les médias d'un seul côté (rendu ou reçu).", file=sys.stderr)
+        return 2
+    medias, raison = medias_du_projet(racine, a.media or a.media_entree)
+    if medias is None:
+        print(raison, file=sys.stderr)
+        return 2
+    if (a.consigne_version or '').strip() and (not (a.consigne or '').strip()):
+        print("Refusé : --consigne-version nomme la version d'une consigne ; passe aussi --consigne <texte|@fichier>.", file=sys.stderr)
+        return 2
+    decision = None
+    if a.decision is not None:
+        try:
+            decision = json.loads(texte(a.decision))
+        except (ValueError, OSError) as err:
+            print(f"Refusé : --decision n'est pas du JSON ({err}).", file=sys.stderr)
+            return 2
+        if not isinstance(decision, (dict, list)) or not decision:
+            print('Refusé : --decision est un objet ou une liste JSON non vide, par exemple \'{"publique": true, "nourriture": true, "personne": false, "choquant": false}\'.', file=sys.stderr)
+            return 2
+    if not a.run and (not (a.sans_run or '').strip()):
+        print('Refusé : un cas garde ce que ses runs ont coûté. Passe --run dernier (le sous-agent qui vient de tourner), --run <journal.jsonl> ou --run \'{"service":…}\', ou dis pourquoi avec --sans-run.', file=sys.stderr)
+        return 2
+    try:
+        runs = [lire_run(r) for r in a.run or []]
+    except (ValueError, OSError) as err:
+        print(f'run illisible : {err}', file=sys.stderr)
+        return 2
+    vu = FICHIER_MEDIA.search(texte(a.sortie))
+    if vu and (not medias):
+        print(f"Refusé : la sortie nomme « {vu.group(0)} » ; passe-le avec --media pour qu'on note la vidéo, l'image ou le son lui-même, pas sa description.", file=sys.stderr)
+        return 2
+    f = os.path.join(racine, 'journal', 'cas.jsonl')
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    deja = [json.loads(l) for l in open(f, encoding='utf-8') if l.strip()] if os.path.exists(f) else []
+    n = max([int(d.get('n', 0)) for d in deja if d.get('agent') == a.agent] or [0]) + 1
+    ligne = {'agent': a.agent, 'n': n, 'cas': a.cas, 'entree': texte(a.entree), 'sortie': texte(a.sortie)}
+    if (a.a_regarder or '').strip():
+        ligne['a_regarder'] = texte(a.a_regarder).strip()
+    if (a.attendu or '').strip():
+        ligne['attendu'] = texte(a.attendu).strip()
+    if (a.consigne or '').strip():
+        ligne['consigne'] = {'version': (a.consigne_version or '').strip(), 'texte': texte(a.consigne)}
+    if decision is not None:
+        ligne['decision'] = decision
+    if medias:
+        ligne['medias'] = medias
+        if a.media_entree:
+            ligne['medias_en'] = 'entree'
+    if runs:
+        ligne['runs'] = runs
+    elif a.sans_run:
+        ligne['sans_run'] = a.sans_run.strip()
+        ligne['retouche'] = {'ou': 'sortie', 'quoi': a.sans_run.strip()}
+        ligne['cas'] = '⚠ hors agent · ' + ligne['cas']
+    if a.verdict:
+        ligne['avis'] = {'verdict': a.verdict, 'categorie': a.categorie or '', 'note': a.note or ''}
+    with open(f, 'a', encoding='utf-8') as o:
+        o.write(json.dumps(ligne, ensure_ascii=False) + '\n')
+    print(f'cas {n} · {a.agent} · {os.path.basename(racine)} : journal/cas.jsonl (local ; service de lecture non fourni)')
+    return 0
+LIEN_TRACES = re.compile('^traces:\\s*"?(/traces/a/([^/"\\s]+)/([^/"\\s]+)/?)"?\\s*$', re.M)
+
+def atelier_par_defaut():
+    """Les fiches du projet courant, sauf ATELIER_IA explicite."""
+    return projet(None)
+
+def agents_sans_traces(atelier=None, racine=None, attente=None):
+    """[(fiche, raison)] : les fiches d'agent sans lien de traces, dont le lien ne mène à aucun essai, ou dont un essai
+    montre une photo, une vidéo ou un son introuvable."""
+    atelier = os.path.expanduser(atelier or os.environ.get('ATELIER_IA') or atelier_par_defaut())
+    racine = os.path.expanduser(racine or os.environ.get('BOUCLE_RACINE') or os.path.dirname(projet(None)))
+    dossier = os.path.join(atelier, 'veille', 'agents')
+    if not os.path.isdir(dossier):
+        return []
+    out = []
+    for nom in sorted(os.listdir(dossier)):
+        if not nom.endswith('.md') or nom.startswith('_'):
+            continue
+        t = open(os.path.join(dossier, nom), encoding='utf-8').read()
+        tete = t.split('---')[1] if t.startswith('---') else ''
+        if not re.search('^lieu:\\s*\\S', tete, re.M):
+            continue
+        m = LIEN_TRACES.search(tete)
+        if not m:
+            out.append((nom, 'pas de lien « traces: /traces/a/<projet>/<agent>/ »'))
+            continue
+        projet_, agent = (m.group(2), m.group(3))
+        trouve = False
+        introuvables = []
+        for j in ('cas.jsonl', 'annotations.jsonl'):
+            f = os.path.join(racine, projet_, 'journal', j)
+            if os.path.exists(f):
+                for l in open(f, encoding='utf-8'):
+                    try:
+                        d = json.loads(l)
+                    except ValueError:
+                        continue
+                    if agent in (d.get('agent'), d.get('pipeline')):
+                        trouve = True
+                        introuvables += [f"cas {d.get('n')} : {m}" for m in d.get('medias') or [] if not os.path.exists(os.path.join(racine, projet_, m))]
+        if introuvables:
+            out.append((nom, f'{len(introuvables)} média(s) introuvable(s) sur la page, à copier sous {projet_}/journal/medias/ : ' + ' ; '.join(introuvables[:5])))
+            continue
+        if not trouve and re.search('trace=pas encore', tete):
+            if attente is not None:
+                attente.append(nom)
+            continue
+        if not trouve:
+            out.append((nom, f'aucun essai pour « {agent} » dans {projet_}/journal : `boucle cas --agent {agent} …` dans {projet_}'))
+    return out
+
+def cmd_traces(a):
+    atelier = a.atelier or os.environ.get('ATELIER_IA') or atelier_par_defaut()
+    if not os.path.isdir(os.path.join(os.path.expanduser(atelier), 'veille', 'agents')):
+        print('Service de traces non fourni : fiches absentes. Définir ATELIER_IA ou --atelier vers son propre atelier (veille/agents) ; BOUCLE_RACINE ou --racine vers le parent des projets.', file=sys.stderr)
+        return 2
+    attente = []
+    manque = agents_sans_traces(a.atelier, a.racine, attente)
+    for nom, raison in manque:
+        print(f'{nom} : {raison}')
+    for nom in attente:
+        print(f"{nom} : pas encore d'essai (sa fiche dit trace=pas encore) ; son premier essai va dans ses traces")
+    if not manque:
+        print("Chaque agent de l'atelier a ses traces.")
+    return 1 if manque else 0
+
+def cmd_debut(a):
+    try:
+        manque = agents_sans_traces()
+        if manque:
+            print(f"Boucle : {len(manque)} agent(s) sans traces dans la page commune ({', '.join((n for n, _ in manque[:5]))}). `boucle traces` dit quoi faire : chaque essai d'un agent s'y met, dès le premier.")
+    except Exception:
+        pass
+    try:
+        racine = projet(None)
+        if compte_du(racine):
+            print("Boucle : le compte de la semaine est dû dans ce projet (`boucle compte`, à montrer à l'auteur).")
+        restent = a_ranger(racine)
+        if restent:
+            ids = ', '.join((c['id'] for c in restent[:5]))
+            print(f'Boucle : {len(restent)} correction(s) à ranger dans ce projet ({ids}). `boucle a-ranger` les montre ; skill agent-loop:running-the-conversation-loop.')
+    except Exception:
+        pass
+    return 0
+PAGE_DE_LECTURE = re.compile('lecture|traces?\\b|verdicts?', re.I)
+PAGE_COMMUNE = os.environ.get('BOUCLE_PAGE_COMMUNE', '')
+
+def cmd_garde_page(a, entree=None):
+    try:
+        appel = json.load(entree or sys.stdin)
+        e = appel.get('tool_input') or {}
+        if appel.get('tool_name') != 'Artifact' or e.get('action', 'publish') != 'publish' or e.get('asset'):
+            return 0
+        nom = ' '.join((str(e.get(k) or '') for k in ('title', 'file_path', 'description')))
+        if not PAGE_DE_LECTURE.search(nom):
+            return 0
+    except Exception:
+        return 0
+    if not PAGE_COMMUNE:
+        raison = 'Service de page commune des traces non fourni dans le kit public. Définir BOUCLE_PAGE_COMMUNE vers son propre service ; les cas restent dans journal/cas.jsonl.'
+        print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': raison}}, ensure_ascii=False))
+        return 0
+    raison = f"Les traces d'un agent se lisent et se notent dans une seule page, commune à tous les agents : {PAGE_COMMUNE}, ouverte depuis la page de l'agent dans l'Atelier IA (« Ses traces »). Pas de page à part."
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': raison}}, ensure_ascii=False))
+    return 0
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog='boucle', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    s = p.add_subparsers(dest='verbe', required=True)
+    n = s.add_parser('note')
+    n.add_argument('--mots', required=True)
+    n.add_argument('--corrige', required=True, choices=CORRIGE)
+    n.add_argument('--portee', required=True, choices=PORTEE)
+    n.add_argument('--famille', required=True)
+    n.add_argument('--agent')
+    n.add_argument('--par', default="l'auteur", choices=PAR)
+    n.add_argument('--ou')
+    n.add_argument('--comme', choices=COMME)
+    n.add_argument('--projet')
+    r = s.add_parser('range')
+    r.add_argument('id', nargs='?')
+    r.add_argument('--ou', required=True)
+    r.add_argument('--comme', required=True, choices=COMME)
+    r.add_argument('--projet')
+    ar = s.add_parser('a-ranger')
+    ar.add_argument('--projet')
+    c = s.add_parser('compte')
+    c.add_argument('--depuis')
+    c.add_argument('--projet')
+    s.add_parser('debut')
+    s.add_parser('garde-page')
+    k = s.add_parser('cas')
+    k.add_argument('--agent', required=True)
+    k.add_argument('--cas', required=True)
+    k.add_argument('--entree', required=True)
+    k.add_argument('--sortie', required=True)
+    k.add_argument('--a-regarder', dest='a_regarder')
+    k.add_argument('--attendu')
+    k.add_argument('--consigne')
+    k.add_argument('--consigne-version', dest='consigne_version')
+    k.add_argument('--media', action='append')
+    k.add_argument('--media-entree', dest='media_entree', action='append')
+    k.add_argument('--decision')
+    k.add_argument('--run', action='append')
+    k.add_argument('--sans-run')
+    k.add_argument('--verdict', choices=('pass', 'echec'))
+    k.add_argument('--categorie')
+    k.add_argument('--note')
+    k.add_argument('--projet')
+    r = s.add_parser('run')
+    r.add_argument('journal')
+    tr = s.add_parser('traces')
+    tr.add_argument('--atelier')
+    tr.add_argument('--racine')
+    a = p.parse_args(argv)
+    return {'note': cmd_note, 'range': cmd_range, 'a-ranger': cmd_a_ranger, 'compte': cmd_compte, 'debut': cmd_debut, 'garde-page': cmd_garde_page, 'cas': cmd_cas, 'traces': cmd_traces, 'run': cmd_run}[a.verbe](a)
+if __name__ == '__main__':
+    sys.exit(main())

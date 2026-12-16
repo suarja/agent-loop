@@ -1,0 +1,6 @@
+{
+  "name": "agent-loop",
+  "version": "0.1.36",
+  "description": "The owner's improvement loop for any AI agent: name it (place, phase, layer), give it six blocks from its first run, and keep his corrections with his words until each one has a place (a check, a rule, a skill, a judge). A door skill routes to the app kit or the conversation kit; a script and a SessionStart hook keep the corrections visible; a page skill writes the Atelier IA's pages in the digest format the owner validated.",
+  "skills": "./skills/"
+}
