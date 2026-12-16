@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Journaux locaux des essais et corrections. Options : --a-regarder (cible), --attendu (référence), --consigne-version (version). Différences : ++texte++ ajouté, ~~texte~~ retiré. Utiliser --help pour les commandes."""
+"""Local trial and correction journals. Options: --a-regarder (target), --attendu (reference), --consigne-version (version). Changes: ++text++ added, ~~text~~ removed. Use --help for commands."""
 import argparse
 import collections
 import datetime
@@ -298,12 +298,12 @@ def cmd_cas(a):
         ligne['avis'] = {'verdict': a.verdict, 'categorie': a.categorie or '', 'note': a.note or ''}
     with open(f, 'a', encoding='utf-8') as o:
         o.write(json.dumps(ligne, ensure_ascii=False) + '\n')
-    print(f'cas {n} · {a.agent} · {os.path.basename(racine)} : journal/cas.jsonl (local ; service de lecture non fourni)')
+    print(f'cas {n} · {a.agent} · {os.path.basename(racine)} : journal/cas.jsonl (local; reading service not included)')
     return 0
 LIEN_TRACES = re.compile('^traces:\\s*"?(/traces/a/([^/"\\s]+)/([^/"\\s]+)/?)"?\\s*$', re.M)
 
 def atelier_par_defaut():
-    """Les fiches du projet courant, sauf ATELIER_IA explicite."""
+    """Current project sheets unless ATELIER_IA is set."""
     return projet(None)
 
 def agents_sans_traces(atelier=None, racine=None, attente=None):
@@ -354,7 +354,7 @@ def agents_sans_traces(atelier=None, racine=None, attente=None):
 def cmd_traces(a):
     atelier = a.atelier or os.environ.get('ATELIER_IA') or atelier_par_defaut()
     if not os.path.isdir(os.path.join(os.path.expanduser(atelier), 'veille', 'agents')):
-        print('Service de traces non fourni : fiches absentes. Définir ATELIER_IA ou --atelier vers son propre atelier (veille/agents) ; BOUCLE_RACINE ou --racine vers le parent des projets.', file=sys.stderr)
+        print('Traces service not included: sheets missing. Set ATELIER_IA or --atelier to your own sheets (veille/agents); BOUCLE_RACINE or --racine to the projects parent.', file=sys.stderr)
         return 2
     attente = []
     manque = agents_sans_traces(a.atelier, a.racine, attente)
@@ -399,7 +399,7 @@ def cmd_garde_page(a, entree=None):
     except Exception:
         return 0
     if not PAGE_COMMUNE:
-        raison = 'Service de page commune des traces non fourni dans le kit public. Définir BOUCLE_PAGE_COMMUNE vers son propre service ; les cas restent dans journal/cas.jsonl.'
+        raison = 'Shared traces reading service not included in the public kit. Set BOUCLE_PAGE_COMMUNE to your own service; cases stay in journal/cas.jsonl.'
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': raison}}, ensure_ascii=False))
         return 0
     raison = f"Les traces d'un agent se lisent et se notent dans une seule page, commune à tous les agents : {PAGE_COMMUNE}, ouverte depuis la page de l'agent dans l'Atelier IA (« Ses traces »). Pas de page à part."
