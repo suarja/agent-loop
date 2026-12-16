@@ -1,4 +1,4 @@
-"""Journaux locaux des essais et corrections. Options : --a-regarder (cible), --attendu (référence), --consigne-version (version). Différences : ++texte++ ajouté, ~~texte~~ retiré. Utiliser --help pour les commandes."""
+"""Local trial and correction journals. Options: --a-regarder (target), --attendu (reference), --consigne-version (version). Changes: ++text++ added, ~~text~~ removed. Use --help for commands."""
 import importlib.machinery
 import importlib.util
 import io
@@ -90,7 +90,7 @@ class GardePage(unittest.TestCase):
     def test_une_page_de_lecture_a_part_est_refusee(self):
         sortie = self.garde({'tool_name': 'Artifact', 'tool_input': {'file_path': '/x/lecture-une app de recettes-1.html', 'title': 'Lecture une app de recettes, tour 1'}})
         self.assertIn('"deny"', sortie)
-        self.assertIn('page commune', sortie)
+        self.assertIn('reading service', sortie)
 
     def test_une_page_de_traces_est_refusee(self):
         self.assertIn('"deny"', self.garde({'tool_name': 'Artifact', 'tool_input': {'file_path': '/x/traces-agent.html'}}))

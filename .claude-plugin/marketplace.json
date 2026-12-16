@@ -4,7 +4,7 @@
     "name": "Atelier IA contributors"
   },
   "metadata": {
-    "description": "Human feedback, agent evals and durable corrections / Boucle de retours et corrections."
+    "description": "Human feedback, agent evals and durable corrections."
   },
   "plugins": [
     {

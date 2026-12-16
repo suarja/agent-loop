@@ -1,5 +1,5 @@
 # Agent loop
 
-Un kit local pour décrire un agent, garder ses essais et ranger les corrections humaines. Voir le README du marketplace pour l'installation, les variables facultatives et les commandes.
+A local kit for describing agents, keeping trials and placing human corrections. See the marketplace README for installation, optional settings and the preserved command interface.
 
-La méthode s'applique à un agent de produit comme à un agent de conversation. Les journaux du projet restent locaux ; les services partagés sont à fournir par chaque utilisateur.
+The method applies to product agents and conversation agents. Project journals stay local; each user supplies any shared services they need.
